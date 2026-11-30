@@ -9,6 +9,7 @@ archivo binario aparte.
 Sirve para cualquier corte de cartera: por Corredora, Compañía de seguros
 (Aseguradora), Asegurado, o una combinación de estos filtros.
 """
+import datetime as _dt
 import io
 import re
 
@@ -67,6 +68,58 @@ def fmt_usd_m(valor):
 
 def fmt_fecha_larga(fecha):
     return f"{fecha.day} de {MESES_ES[fecha.month]} de {fecha.year}"
+
+
+def _fmt_monto(valor, divisa):
+    try:
+        numero = float(valor)
+    except (TypeError, ValueError):
+        return "—"
+    texto = f"{numero:,.0f}".replace(",", ".")
+    return f"{texto} {str(divisa or '').strip()}".strip()
+
+
+_FECHA_ISO_RE = re.compile(r"^\d{4}-\d{1,2}-\d{1,2}")
+
+
+def _parsear_fecha_flexible(valor):
+    """Acepta texto dd/mm/aaaa (formato chileno), números de serie de fecha
+    de Excel (cuando la celda llega como número plano en vez de fecha
+    formateada) y objetos datetime/Timestamp ya parseados (p.ej. columnas
+    de Base_Maestra que procesar_datos_integrales ya convirtió) — mismo
+    criterio que tablero_datos.parsear_fecha_flexible, duplicado acá para
+    no acoplar este módulo a Streamlit.
+
+    Si ya es un datetime/Timestamp se devuelve tal cual: pasarlo por
+    pd.to_datetime(..., dayfirst=True) de nuevo puede invertir día/mes en
+    fechas con ambos componentes <= 12 (p.ej. "2026-10-08" -> 2026-08-10),
+    porque dayfirst también se aplica a formatos ISO año-primero."""
+    if isinstance(valor, _dt.datetime):
+        return pd.Timestamp(valor)
+    if valor is None or str(valor).strip() in ("", "nan", "NaT", "None", "--"):
+        return pd.NaT
+    s = str(valor).strip()
+    try:
+        if s.isdigit() or (s.replace(".", "", 1).isdigit() and "." in s):
+            serial = int(float(s))
+            if 20000 < serial < 60000:
+                return pd.Timestamp("1899-12-30") + pd.Timedelta(days=serial)
+    except Exception:
+        pass
+    if _FECHA_ISO_RE.match(s):
+        return pd.to_datetime(s, errors="coerce")
+    return pd.to_datetime(s, dayfirst=True, errors="coerce")
+
+
+def _normalizar_id(serie):
+    return serie.astype(str).str.strip().str.replace(r"\.0$", "", regex=True)
+
+
+def _mes_anterior(fecha_corte):
+    """(año, mes) del mes calendario anterior a fecha_corte."""
+    primer_dia_mes = pd.Timestamp(fecha_corte).replace(day=1)
+    fin_mes_anterior = primer_dia_mes - pd.Timedelta(days=1)
+    return fin_mes_anterior.year, fin_mes_anterior.month
 
 
 def _fila_siniestro_nickname(siniestro, nickname, max_chars=70):
@@ -157,6 +210,27 @@ def filtrar_pipeline(df_pipeline, corredoras=None, aseguradoras=None, asegurados
         df = df[df["Asegurado"].isin(asegurados)]
     if ajustadores and "Ajustador senior" in df.columns:
         df = df[df["Ajustador senior"].isin(ajustadores)]
+    return df
+
+
+def filtrar_base_maestra(df_base_maestra, corredoras=None, aseguradoras=None, asegurados=None, ajustadores=None):
+    """Igual que filtrar_pipeline, pero sobre Base_Maestra (columnas ya
+    renombradas por app.py: 'Liquidador' en vez de 'Ajustador senior'). Se
+    usa para que las slides de Casos Cerrados / Sin Movimiento respeten el
+    mismo filtro de Corredora/Aseguradora/Asegurado/Ajustador que el resto
+    del reporte, incluso para casos que ya no están en el Pipeline por
+    estar cerrados."""
+    if df_base_maestra is None:
+        return None
+    df = df_base_maestra.copy()
+    if corredoras and "Corredora" in df.columns:
+        df = df[df["Corredora"].isin(corredoras)]
+    if aseguradoras and "Compañía de seguros" in df.columns:
+        df = df[df["Compañía de seguros"].isin(aseguradoras)]
+    if asegurados and "Asegurado" in df.columns:
+        df = df[df["Asegurado"].isin(asegurados)]
+    if ajustadores and "Liquidador" in df.columns:
+        df = df[df["Liquidador"].isin(ajustadores)]
     return df
 
 
@@ -524,6 +598,21 @@ _COLS_DETALLE = [
     ("Días", Emu(548640), 6),
     ("Prob.", Emu(548640), 6),
 ]
+_COLS_CERRADOS = [
+    ("Siniestro", Emu(1920240), 22),
+    ("Asegurado", None, 50),
+    ("Aseguradora", Emu(2834640), 36),
+    ("Pérdida indemnizable", Emu(2194560), 24),
+]
+_COLS_SIN_MOVIMIENTO = [
+    ("#", Emu(457200), 3),
+    ("Caso", Emu(822960), 12),
+    ("Siniestro / Nickname", None, 42),
+    ("Divisa", Emu(548640), 6),
+    ("Días s/mov.", Emu(731520), 8),
+    ("Prob.", Emu(548640), 6),
+    ("Observación", Emu(5151120), 76),
+]
 
 
 def _slide_portada(prs, titulo_cartera, fecha_corte, kpis):
@@ -694,6 +783,38 @@ def _slide_gestiones_iniciales(prs, tabla, numero):
     _tabla(slide, top_tabla, CONTENT_BOTTOM - top_tabla, _COLS_CASOS, filas, filas_max=10)
 
 
+def _slide_cerrados_mes_anterior(prs, df_cerrados_mes, etiqueta, numero):
+    slide = _slide_base(prs, "CASOS CERRADOS EL MES ANTERIOR", etiqueta=etiqueta, numero=numero)
+    filas = []
+    for _, row in df_cerrados_mes.head(20).iterrows():
+        siniestro = _normalizar_id(pd.Series([row.get("Número de siniestro", "")])).iloc[0]
+        if siniestro.lower() in ("nan", "none", ""):
+            siniestro = "—"
+        filas.append([
+            siniestro,
+            row.get("Asegurado") or "—",
+            row.get("Compañía de seguros") or "—",
+            _fmt_monto(row.get("Perdida bruta (en moneda del caso)"), row.get("Divisa")),
+        ])
+    _tabla(slide, CONTENT_TOP, CONTENT_HEIGHT, _COLS_CERRADOS, filas, filas_max=20, fuente_header=10.5, fuente_dato=10.5)
+
+
+def _slide_sin_movimiento(prs, filas_sin_movimiento, total, numero):
+    slide = _slide_base(prs, "CASOS SIN MOVIMIENTO", etiqueta="Más de 2 semanas sin actividad", numero=numero)
+    _fila_tarjetas(slide, CONTENT_TOP, _KPI_ALTO, [
+        (f"{total} caso" + ("s" if total != 1 else ""), "SIN MOVIMIENTO > 2 SEMANAS"),
+    ])
+    filas = []
+    for i, (_, row) in enumerate(filas_sin_movimiento.head(10).iterrows(), start=1):
+        observacion = row["Observacion"] or row["Observacion_sugerida"]
+        filas.append([
+            i, row["Caso"], _fila_siniestro_nickname(row["Numero_Siniestro"], row["Nickname"]), row["Divisa"],
+            int(row["Dias_Sin_Movimiento"]), f"{int(row['Prob'])}%", observacion,
+        ])
+    top_tabla = CONTENT_TOP + _KPI_ALTO + _GAP
+    _tabla(slide, top_tabla, CONTENT_BOTTOM - top_tabla, _COLS_SIN_MOVIMIENTO, filas, filas_max=10)
+
+
 def _slide_detalle_completo(prs, pagina, num_pagina, total_paginas, total_casos, kpis, numero):
     slide = _slide_base(
         prs, "DETALLE COMPLETO DE CARTERA",
@@ -749,7 +870,7 @@ def _slide_proximos_pasos(prs, pasos, fecha_corte, titulo_cartera, numero):
                   CONTENT_WIDTH, Emu(228600), pie, br.GRIS_SLATE, 9, italic=True)
 
 
-def generar_pptx(fecha_corte, titulo_cartera, tabla, pasos, alerta_prioritaria):
+def generar_pptx(fecha_corte, titulo_cartera, tabla, pasos, alerta_prioritaria, df_base_maestra=None):
     """
     fecha_corte: datetime.date/datetime
     titulo_cartera: texto para la portada/resumen/pie (ej. 'MARSH S.A.', 'Essbio S.A.',
@@ -758,7 +879,70 @@ def generar_pptx(fecha_corte, titulo_cartera, tabla, pasos, alerta_prioritaria):
            (columnas Caso, Nickname, Divisa, Perdida_bruta, Dias, Division, MCL, Prob, Observacion)
     pasos: lista de hasta 5 dicts {'titulo':..., 'desc':...}
     alerta_prioritaria: texto libre para el callout de "Atención Especial"
+    df_base_maestra: Base_Maestra (ya renombrada por app.py y filtrada con los
+    mismos Corredora/Aseguradora/Asegurado/Ajustador que `tabla` —
+    filtrar_base_maestra()), con columnas Es_Abierto, Fecha_Cierre,
+    'Último movimiento', 'Número de siniestro', Asegurado, 'Compañía de
+    seguros', 'Perdida bruta (en moneda del caso)', Divisa. Si se pasa:
+      - los casos cerrados se excluyen de TODOS los KPI/slides de proceso
+        (ya no viven solo en el Pipeline, así que puede traer cierres que
+        el Pipeline ya eliminó).
+      - se agrega la slide "Casos Cerrados el Mes Anterior".
+      - se agrega la slide "Casos Sin Movimiento" (> 2 semanas), usando
+        'Último movimiento' cruzado por N° de caso.
+    Si no se pasa (Base_Maestra no disponible), el reporte se genera igual
+    que antes, sin esas dos slides.
     """
+    casos_cerrados_mes = pd.DataFrame()
+    etiqueta_cerrados = ""
+    filas_sin_movimiento = pd.DataFrame()
+    total_sin_movimiento = 0
+
+    if df_base_maestra is not None and not df_base_maestra.empty and "Es_Abierto" in df_base_maestra.columns:
+        bm = df_base_maestra.copy()
+        bm["ID_Caso"] = _normalizar_id(bm["ID_Caso"])
+        # Datos de demo / un export recortado pueden no traer estas columnas
+        # crudas de Faro (p.ej. sin Google configurado): se completan con un
+        # valor por defecto en vez de reventar.
+        for col, default in [
+            ("Último movimiento", pd.NaT),
+            ("Número de siniestro", ""),
+            ("Asegurado", ""),
+            ("Compañía de seguros", ""),
+            ("Perdida bruta (en moneda del caso)", 0),
+            ("Divisa", "UF"),
+        ]:
+            if col not in bm.columns:
+                bm[col] = default
+
+        # --- Excluye los casos cerrados de TODOS los KPI/slides de proceso ---
+        cerrados_ids = set(bm.loc[~bm["Es_Abierto"], "ID_Caso"])
+        caso_normalizado = _normalizar_id(tabla["Caso"])
+        tabla = tabla[~caso_normalizado.isin(cerrados_ids)].reset_index(drop=True)
+
+        # --- Casos cerrados el mes anterior a fecha_corte ---
+        anio_ant, mes_ant = _mes_anterior(fecha_corte)
+        cerrados_bm = bm[~bm["Es_Abierto"]].copy()
+        cerrados_bm = cerrados_bm[
+            (cerrados_bm["Fecha_Cierre"].dt.year == anio_ant) & (cerrados_bm["Fecha_Cierre"].dt.month == mes_ant)
+        ]
+        casos_cerrados_mes = cerrados_bm.sort_values("Fecha_Cierre", ascending=False)
+        n_cerrados = len(casos_cerrados_mes)
+        etiqueta_cerrados = (
+            f"{MESES_ES[mes_ant].capitalize()} {anio_ant}  ·  {n_cerrados} caso" + ("s" if n_cerrados != 1 else "")
+        )
+
+        # --- Último movimiento (cruzado por N° de caso) para detectar casos sin actividad ---
+        bm_mov = bm[["ID_Caso", "Último movimiento"]].drop_duplicates(subset="ID_Caso").copy()
+        bm_mov["Ultimo_Movimiento"] = bm_mov["Último movimiento"].apply(_parsear_fecha_flexible)
+        tabla = tabla.copy()
+        tabla["_id_caso"] = _normalizar_id(tabla["Caso"])
+        tabla = tabla.merge(bm_mov[["ID_Caso", "Ultimo_Movimiento"]], left_on="_id_caso", right_on="ID_Caso", how="left")
+        tabla["Dias_Sin_Movimiento"] = (pd.Timestamp(fecha_corte) - tabla["Ultimo_Movimiento"]).dt.days
+        sin_movimiento = tabla[tabla["Dias_Sin_Movimiento"] > 14].sort_values("Dias_Sin_Movimiento", ascending=False)
+        filas_sin_movimiento = sin_movimiento
+        total_sin_movimiento = len(sin_movimiento)
+
     kpis = calcular_kpis(tabla)
     prs = br.nueva_presentacion()
     n = 1
@@ -786,6 +970,10 @@ def generar_pptx(fecha_corte, titulo_cartera, tabla, pasos, alerta_prioritaria):
     _slide_tiempos_residencia(prs, titulo_cartera, kpis, tabla, n); n += 1
     _slide_atencion(prs, kpis, tabla, alerta_prioritaria, n); n += 1
     _slide_gestiones_iniciales(prs, tabla, n); n += 1
+
+    if df_base_maestra is not None and not df_base_maestra.empty and "Es_Abierto" in df_base_maestra.columns:
+        _slide_cerrados_mes_anterior(prs, casos_cerrados_mes, etiqueta_cerrados, n); n += 1
+        _slide_sin_movimiento(prs, filas_sin_movimiento, total_sin_movimiento, n); n += 1
 
     detalle = tabla.sort_values("Dias", ascending=False).reset_index(drop=True)
     filas_max_detalle = 20

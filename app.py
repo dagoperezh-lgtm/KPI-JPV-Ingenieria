@@ -275,7 +275,7 @@ if df_pipeline is None:
 st.divider()
 
 
-def renderizar_editor_y_pptx(df_filtrado, titulo_sugerido, titulo_key, key_prefix, titulo_label):
+def renderizar_editor_y_pptx(df_filtrado, titulo_sugerido, titulo_key, key_prefix, titulo_label, df_base_maestra_filtrado=None):
     """Editor de la tabla de casos + generación del pptx. Compartido entre el
     Reporte de Cartera (filtrado por Corredora/Aseguradora/Asegurado) y el
     Reporte por Ajustador (filtrado por Ajustador senior): misma plantilla y
@@ -345,6 +345,7 @@ def renderizar_editor_y_pptx(df_filtrado, titulo_sugerido, titulo_key, key_prefi
             tabla_completa,
             pasos,
             alerta_prioritaria,
+            df_base_maestra=df_base_maestra_filtrado,
         )
         nombre_archivo = "".join(c if c.isalnum() else "_" for c in titulo_cartera).strip("_") or "Cartera"
         st.download_button(
@@ -416,9 +417,13 @@ with tab_reporte:
         # La key incluye los filtros activos para que el sugerido se refresque cada vez que cambian,
         # sin perder una edición manual mientras el usuario no toque los filtros.
         titulo_key = "titulo_cartera__" + "|".join(sorted(filtro_corredoras + filtro_aseguradoras + filtro_asegurados))
+        df_base_maestra_cartera = reporte_cartera.filtrar_base_maestra(
+            df_master, corredoras=filtro_corredoras, aseguradoras=filtro_aseguradoras, asegurados=filtro_asegurados
+        )
         renderizar_editor_y_pptx(
             df_cartera_filtrada, titulo_sugerido, titulo_key, key_prefix="cartera",
             titulo_label="Título de la cartera (portada, resumen y pie de página)",
+            df_base_maestra_filtrado=df_base_maestra_cartera,
         )
 
 with tab_ajustador:
@@ -452,9 +457,11 @@ with tab_ajustador:
             df_cartera_ajustador = reporte_cartera.filtrar_pipeline(df_pipeline, ajustadores=filtro_ajustadores)
             titulo_sugerido_aj = reporte_cartera.sugerir_titulo_ajustador(filtro_ajustadores)
             titulo_key_aj = "titulo_ajustador__" + "|".join(sorted(filtro_ajustadores))
+            df_base_maestra_ajustador = reporte_cartera.filtrar_base_maestra(df_master, ajustadores=filtro_ajustadores)
             renderizar_editor_y_pptx(
                 df_cartera_ajustador, titulo_sugerido_aj, titulo_key_aj, key_prefix="ajustador",
                 titulo_label="Título del reporte (portada, resumen y pie de página)",
+                df_base_maestra_filtrado=df_base_maestra_ajustador,
             )
 
 def renderizar_panel_area(df_area_abiertos, area_nombre, cols_dias):

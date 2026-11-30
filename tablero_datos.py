@@ -11,6 +11,7 @@ Requiere en st.secrets las mismas claves que OpsControl:
     st.secrets["google_sheet_url"]
 """
 import json
+import re
 from datetime import datetime, timedelta
 
 import pandas as pd
@@ -160,10 +161,23 @@ def limpiar_monto(valor):
         return 0.0
 
 
+_FECHA_ISO_RE = re.compile(r"^\d{4}-\d{1,2}-\d{1,2}")
+
+
 def parsear_fecha_flexible(valor):
     """Igual que parsear_fecha_mov() de OpsControl: acepta texto dd/mm/aaaa
-    (formato chileno) y también números de serie de fecha de Excel (cuando
-    la celda llega como número plano en vez de fecha formateada)."""
+    (formato chileno), números de serie de fecha de Excel (cuando la celda
+    llega como número plano en vez de fecha formateada) y objetos
+    datetime/Timestamp ya parseados.
+
+    Si ya es un datetime/Timestamp se devuelve tal cual, y un texto con
+    formato ISO (año primero) se parsea SIN dayfirst: pasar una fecha así
+    por pd.to_datetime(..., dayfirst=True) puede invertir día/mes cuando
+    ambos componentes son <= 12 (p.ej. "2026-10-08" -> 2026-08-10, en vez
+    de 2026-10-08), porque dayfirst también se aplica a formatos
+    año-primero aunque sean inambiguos."""
+    if isinstance(valor, datetime):
+        return pd.Timestamp(valor)
     if valor is None or str(valor).strip() in ("", "nan", "NaT", "None"):
         return pd.NaT
     s = str(valor).strip()
@@ -174,6 +188,8 @@ def parsear_fecha_flexible(valor):
                 return pd.Timestamp("1899-12-30") + pd.Timedelta(days=serial)
     except Exception:
         pass
+    if _FECHA_ISO_RE.match(s):
+        return pd.to_datetime(s, errors="coerce")
     return pd.to_datetime(s, dayfirst=True, errors="coerce")
 
 
