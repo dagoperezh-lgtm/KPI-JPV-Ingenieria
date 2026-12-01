@@ -605,14 +605,16 @@ _COLS_CERRADOS = [
     ("Pérdida indemnizable", Emu(2194560), 24),
 ]
 _COLS_SIN_MOVIMIENTO = [
-    ("#", Emu(457200), 3),
-    ("Caso", Emu(822960), 12),
-    ("Siniestro / Nickname", None, 42),
-    ("Divisa", Emu(548640), 6),
-    ("Días s/mov.", Emu(731520), 8),
-    ("Prob.", Emu(548640), 6),
-    ("Observación", Emu(5151120), 76),
+    ("#", Emu(365760), 3),
+    ("Caso", Emu(731520), 12),
+    ("Siniestro / Nickname", Emu(2743200), 40),
+    ("Aseguradora", Emu(1737360), 26),
+    ("Divisa", Emu(457200), 6),
+    ("Días s/mov.", Emu(640080), 8),
+    ("Prob.", Emu(457200), 6),
+    ("Observación", None, 65),
 ]
+_FILAS_SIN_MOVIMIENTO_POR_PAGINA = 20
 
 
 def _slide_portada(prs, titulo_cartera, fecha_corte, kpis):
@@ -799,20 +801,19 @@ def _slide_cerrados_mes_anterior(prs, df_cerrados_mes, etiqueta, numero):
     _tabla(slide, CONTENT_TOP, CONTENT_HEIGHT, _COLS_CERRADOS, filas, filas_max=20, fuente_header=10.5, fuente_dato=10.5)
 
 
-def _slide_sin_movimiento(prs, filas_sin_movimiento, total, numero):
-    slide = _slide_base(prs, "CASOS SIN MOVIMIENTO", etiqueta="Más de 2 semanas sin actividad", numero=numero)
-    _fila_tarjetas(slide, CONTENT_TOP, _KPI_ALTO, [
-        (f"{total} caso" + ("s" if total != 1 else ""), "SIN MOVIMIENTO > 2 SEMANAS"),
-    ])
+def _slide_sin_movimiento(prs, pagina, num_pagina, total_paginas, total, numero):
+    etiqueta = f"Página {num_pagina} de {total_paginas}  ·  {total} casos"
+    slide = _slide_base(prs, "CASOS SIN MOVIMIENTO (> 2 SEMANAS)", etiqueta=etiqueta, numero=numero)
     filas = []
-    for i, (_, row) in enumerate(filas_sin_movimiento.head(10).iterrows(), start=1):
+    inicio = (num_pagina - 1) * _FILAS_SIN_MOVIMIENTO_POR_PAGINA + 1
+    for i, (_, row) in enumerate(pagina.iterrows(), start=inicio):
         observacion = row["Observacion"] or row["Observacion_sugerida"]
         filas.append([
-            i, row["Caso"], _fila_siniestro_nickname(row["Numero_Siniestro"], row["Nickname"]), row["Divisa"],
-            int(row["Dias_Sin_Movimiento"]), f"{int(row['Prob'])}%", observacion,
+            i, row["Caso"], _fila_siniestro_nickname(row["Numero_Siniestro"], row["Nickname"]), row["Aseguradora"],
+            row["Divisa"], int(row["Dias_Sin_Movimiento"]), f"{int(row['Prob'])}%", observacion,
         ])
-    top_tabla = CONTENT_TOP + _KPI_ALTO + _GAP
-    _tabla(slide, top_tabla, CONTENT_BOTTOM - top_tabla, _COLS_SIN_MOVIMIENTO, filas, filas_max=10)
+    _tabla(slide, CONTENT_TOP, CONTENT_HEIGHT, _COLS_SIN_MOVIMIENTO, filas,
+           filas_max=_FILAS_SIN_MOVIMIENTO_POR_PAGINA, fuente_header=8.5, fuente_dato=8)
 
 
 def _slide_detalle_completo(prs, pagina, num_pagina, total_paginas, total_casos, kpis, numero):
@@ -973,7 +974,14 @@ def generar_pptx(fecha_corte, titulo_cartera, tabla, pasos, alerta_prioritaria, 
 
     if df_base_maestra is not None and not df_base_maestra.empty and "Es_Abierto" in df_base_maestra.columns:
         _slide_cerrados_mes_anterior(prs, casos_cerrados_mes, etiqueta_cerrados, n); n += 1
-        _slide_sin_movimiento(prs, filas_sin_movimiento, total_sin_movimiento, n); n += 1
+
+        paginas_sin_mov = [
+            filas_sin_movimiento.iloc[i:i + _FILAS_SIN_MOVIMIENTO_POR_PAGINA]
+            for i in range(0, len(filas_sin_movimiento), _FILAS_SIN_MOVIMIENTO_POR_PAGINA)
+        ] or [filas_sin_movimiento]
+        for num_pagina, pagina in enumerate(paginas_sin_mov, start=1):
+            _slide_sin_movimiento(prs, pagina, num_pagina, len(paginas_sin_mov), total_sin_movimiento, n)
+            n += 1
 
     detalle = tabla.sort_values("Dias", ascending=False).reset_index(drop=True)
     filas_max_detalle = 20
